@@ -8,7 +8,7 @@ let lastCaptureAt = 0;
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) return;
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["editor.js", "content.js"] });
   } catch (err) {
     // chrome://, the Chrome Web Store, etc. do not allow scripts.
     console.warn("ArcShot: cannot run on this page", err);

@@ -298,12 +298,17 @@
     await sleep(ms);
   }
 
+  // Screenshot pixels per CSS pixel (normally devicePixelRatio). The editor
+  // uses it to size lines and text, and to show the image at its real size.
+  let captureScale = window.devicePixelRatio || 1;
+
   async function captureViewport() {
     const res = await chrome.runtime.sendMessage({ type: "arcshot:capture" });
     if (!res?.ok) throw new Error(res?.error || "capture failed");
     const img = new Image();
     img.src = res.dataUrl;
     await img.decode();
+    captureScale = img.naturalWidth / window.innerWidth;
     return img;
   }
 
@@ -555,6 +560,12 @@
   // ---------- result ----------
   async function finish(canvas, note = "") {
     teardownPicker();
+    delete window.__arcShot;
+    await deliver(canvas, { note });
+  }
+
+  // Copy the image and show the result card.
+  async function deliver(canvas, { note = "", edited = false } = {}) {
     const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
     const dataUrl = canvas.toDataURL("image/png");
     let copied = false;
@@ -565,8 +576,16 @@
     } catch (err) {
       console.warn("ArcShot: clipboard write failed", err);
     }
-    showToast(dataUrl, copied, null, note);
-    delete window.__arcShot;
+    showToast(dataUrl, copied, null, note, { canvas, edited });
+  }
+
+  function openEditor(canvas, card) {
+    if (!window.__arcShotEditor) return;
+    window.__arcShotEditor.open(canvas, {
+      scale: captureScale,
+      onDone: (result, changed) => (changed ? deliver(result, { edited: true }) : showToast(...card)),
+      onCancel: () => showToast(...card),
+    });
   }
 
   function fail(err) {
@@ -576,7 +595,11 @@
     showToast(null, false, "スクリーンショットに失敗しました");
   }
 
-  function showToast(dataUrl, copied, errorText, note = "") {
+  let closeCurrentToast = null;
+
+  function showToast(dataUrl, copied, errorText, note = "", { canvas = null, edited = false } = {}) {
+    closeCurrentToast?.();
+    const card = [dataUrl, copied, errorText, note, { canvas, edited }];
     const t = document.createElement("arcshot-toast");
     t.style.cssText = "all: initial; position: fixed; right: 20px; bottom: 20px; z-index: 2147483647;";
     const sh = t.attachShadow({ mode: "closed" });
@@ -604,6 +627,7 @@
         button.primary { background: ${ACCENT}; }
         button.primary:hover { background: #6f62ff; }
         .x { background: transparent; padding: 6px; color: #aaa; }
+        .edit kbd { font: inherit; font-size: 11px; opacity: .65; margin-left: 4px; }
       </style>
       <div class="card">
         ${dataUrl ? `<img alt="">` : ""}
@@ -611,6 +635,7 @@
           <div class="title"></div>
           <div class="sub"></div>
         </div>
+        ${canvas && window.__arcShotEditor ? `<button class="edit" title="矢印・文字・モザイク・切り抜きなどを追加">編集<kbd>${/Mac/i.test(navigator.platform) ? "⌘E" : "Ctrl+E"}</kbd></button>` : ""}
         ${dataUrl ? `<button class="copy"${copied ? " hidden" : ""}>コピー</button><button class="primary save">保存</button>` : ""}
         <button class="x" title="閉じる">✕</button>
       </div>
@@ -621,17 +646,41 @@
       title.textContent = errorText;
       sub.textContent = "ページを再読み込みして再度お試しください";
     } else {
-      title.textContent = copied ? "クリップボードにコピーしました" : "スクリーンショットを撮りました";
+      title.textContent = copied
+        ? edited
+          ? "編集した画像をコピーしました"
+          : "クリップボードにコピーしました"
+        : "スクリーンショットを撮りました";
       sub.textContent = copied ? "⌘V / Ctrl+V で貼り付けできます" : "「コピー」または「保存」を選んでください";
       if (note) sub.textContent = note;
     }
 
     let timer = null;
-    const close = () => t.remove();
+    const close = () => {
+      clearTimeout(timer);
+      t.remove();
+      window.removeEventListener("keydown", onKey, true);
+      if (closeCurrentToast === close) closeCurrentToast = null;
+    };
+    closeCurrentToast = close;
     const arm = () => {
       clearTimeout(timer);
-      timer = setTimeout(close, 6000);
+      timer = setTimeout(close, 8000);
     };
+    const edit = () => {
+      close();
+      openEditor(canvas, card);
+    };
+    // ⌘E / Ctrl+E opens the editor while the card is showing.
+    const onKey = (e) => {
+      if (canvas && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        e.stopPropagation();
+        edit();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    sh.querySelector(".edit")?.addEventListener("click", edit);
     sh.querySelector(".x").addEventListener("click", close);
     t.addEventListener("mouseenter", () => clearTimeout(timer));
     t.addEventListener("mouseleave", arm);
